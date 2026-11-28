@@ -1,7 +1,9 @@
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use eigenon::engine::constants::{gate_h, identity};
-use eigenon::engine::ops::{apply_gate_inplace, tensor_product};
+use eigenon::engine::ops::{apply_gate_inplace, apply_k_qubit_gate_inplace, tensor_product};
 use eigenon::engine::utils::q0_n;
+use ndarray::{Array1, Array2, ArrayD};
+use num_complex::Complex64;
 use std::hint::black_box;
 
 fn bench_single_gate(c: &mut Criterion) {
@@ -37,5 +39,100 @@ fn bench_single_gate(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_single_gate);
+fn apply_k_qubit_gate_skipping_baseline(
+    state: &mut ArrayD<Complex64>,
+    gate: &Array2<Complex64>,
+    targets: &[usize],
+) {
+    let k = targets.len();
+    let dim = 1usize << k;
+    let mut target_mask = 0usize;
+    for &target in targets {
+        target_mask |= 1usize << target;
+    }
+
+    let mut indices = vec![0usize; dim];
+    let mut block = vec![Complex64::new(0.0, 0.0); dim];
+    let mut result = vec![Complex64::new(0.0, 0.0); dim];
+
+    for base in 0..state.len() {
+        if base & target_mask != 0 {
+            continue;
+        }
+        for j in 0..dim {
+            let mut index = base;
+            for (position, &target) in targets.iter().enumerate() {
+                if (j >> (k - 1 - position)) & 1 == 1 {
+                    index |= 1usize << target;
+                }
+            }
+            indices[j] = index;
+            block[j] = state[index];
+        }
+        for row in 0..dim {
+            let mut accumulator = Complex64::new(0.0, 0.0);
+            for column in 0..dim {
+                accumulator += gate[[row, column]] * block[column];
+            }
+            result[row] = accumulator;
+        }
+        for j in 0..dim {
+            state[indices[j]] = result[j];
+        }
+    }
+}
+
+fn bench_k_qubit_base_iteration(c: &mut Criterion) {
+    const N_QUBITS: usize = 16;
+    const TARGET_ORDER: [usize; 6] = [0, 15, 7, 3, 11, 1];
+
+    let mut group = c.benchmark_group("k_qubit_base_iteration");
+    group.sampling_mode(criterion::SamplingMode::Flat);
+    group.sample_size(20);
+
+    for k in [1usize, 2, 4, 6] {
+        let targets = &TARGET_ORDER[..k];
+        let dim = 1usize << k;
+        let state = Array1::from_shape_fn(1usize << N_QUBITS, |index| {
+            Complex64::new(index as f64 / 1024.0, -(index as f64) / 2048.0)
+        })
+        .into_dyn();
+        let gate = Array2::from_diag_elem(dim, Complex64::new(1.0, 0.0));
+        let input = format!("n={N_QUBITS},k={k}");
+
+        group.throughput(Throughput::Elements(1u64 << (N_QUBITS - k)));
+        group.bench_with_input(
+            BenchmarkId::new("skipping_all_indices", &input),
+            &k,
+            |bencher, _| {
+                bencher.iter_batched(
+                    || state.clone(),
+                    |mut working| {
+                        apply_k_qubit_gate_skipping_baseline(&mut working, &gate, targets);
+                        black_box(working)
+                    },
+                    BatchSize::SmallInput,
+                )
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("direct_valid_bases", &input),
+            &k,
+            |bencher, _| {
+                bencher.iter_batched(
+                    || state.clone(),
+                    |mut working| {
+                        apply_k_qubit_gate_inplace(&mut working, &gate, targets);
+                        black_box(working)
+                    },
+                    BatchSize::SmallInput,
+                )
+            },
+        );
+    }
+
+    group.finish();
+}
+
+criterion_group!(benches, bench_single_gate, bench_k_qubit_base_iteration);
 criterion_main!(benches);

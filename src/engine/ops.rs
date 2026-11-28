@@ -113,34 +113,47 @@ pub fn apply_mcz_inplace(state: &mut ArrayD<Complex64>, controls: &[usize], targ
 /// This is the generic version of the in-place gate application:
 /// - k = 1 covers single-qubit gates
 /// - k = 2 covers two-qubit gates such as CNOT
+///
+/// Target order defines local gate-bit order: the first target is the most
+/// significant local bit, while global qubit indices remain little-endian.
+///
+/// # Panics
+///
+/// Panics when the state is not a non-empty, power-of-two 1D vector, when the
+/// gate shape does not match the target count, or when a target is duplicated
+/// or outside the statevector's qubit range.
 pub fn apply_k_qubit_gate_inplace(
     state: &mut ArrayD<Complex64>,
     gate: &Array2<Complex64>,
     targets: &[usize],
 ) {
     assert_eq!(state.ndim(), 1);
+    assert!(!state.is_empty());
+    assert!(state.len().is_power_of_two());
 
     let k = targets.len();
-    let dim = 1 << k;
+    assert!(k < usize::BITS as usize, "Too many target qubits: {k}");
+    let dim = 1usize << k;
 
     assert_eq!(gate.shape(), &[dim, dim]);
 
     let size = state.len();
+    let n_qubits = size.ilog2() as usize;
 
     let mut target_mask = 0usize;
     for &t in targets {
-        target_mask |= 1 << t;
+        assert!(t < n_qubits, "Target qubit {t} is out of range");
+        let target_bit = 1usize << t;
+        assert_eq!(target_mask & target_bit, 0, "Duplicate target qubit: {t}");
+        target_mask |= target_bit;
     }
 
     let mut indices = vec![0usize; dim];
     let mut block = vec![Complex64::new(0.0, 0.0); dim];
     let mut result = vec![Complex64::new(0.0, 0.0); dim];
 
-    for base in 0..size {
-        if base & target_mask != 0 {
-            continue;
-        }
-
+    let mut base = 0usize;
+    loop {
         for j in 0..dim {
             let mut idx = base;
 
@@ -168,6 +181,14 @@ pub fn apply_k_qubit_gate_inplace(
 
         for j in 0..dim {
             state[indices[j]] = result[j];
+        }
+
+        let Some(next) = (base | target_mask).checked_add(1) else {
+            break;
+        };
+        base = next & !target_mask;
+        if base >= size {
+            break;
         }
     }
 }

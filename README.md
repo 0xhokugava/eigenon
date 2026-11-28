@@ -414,6 +414,12 @@ Run only the parameterized-gate benchmarks:
 cargo bench --bench parameterized_gate_bench
 ```
 
+Compare skipped full-state scanning with direct k-qubit base iteration:
+
+```bash
+cargo bench --bench gate_bench -- k_qubit_base_iteration
+```
+
 Generate measured and modeled memory-scaling data:
 
 ```bash
