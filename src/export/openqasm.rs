@@ -20,6 +20,7 @@
 //! The circuit model does not currently represent custom gates.
 
 use crate::circuit::core::Circuit;
+use crate::circuit::ir::CircuitIr;
 use crate::circuit::operation::Operation;
 use crate::export::openqasm_helper::{OpenQasmVersion, write_operations};
 use std::fmt;
@@ -69,6 +70,11 @@ impl std::error::Error for OpenQasmExportError {}
 /// Returns [`OpenQasmExportError::UnsupportedOperation`] when the circuit
 /// contains an MCX or MCZ operation with more than two controls.
 pub fn export_openqasm2(circuit: &Circuit) -> Result<String, OpenQasmExportError> {
+    export_openqasm2_ir(circuit.ir())
+}
+
+/// Exports a backend-independent circuit IR as OpenQASM 2.0 source text.
+pub fn export_openqasm2_ir(circuit: &CircuitIr) -> Result<String, OpenQasmExportError> {
     let mut output = String::new();
 
     output.push_str("OPENQASM 2.0;\n");
@@ -92,6 +98,11 @@ pub fn export_openqasm2(circuit: &Circuit) -> Result<String, OpenQasmExportError
 /// register when the circuit uses classical bits.
 ///
 pub fn export_openqasm3(circuit: &Circuit) -> Result<String, OpenQasmExportError> {
+    export_openqasm3_ir(circuit.ir())
+}
+
+/// Exports a backend-independent circuit IR as OpenQASM 3.0 source text.
+pub fn export_openqasm3_ir(circuit: &CircuitIr) -> Result<String, OpenQasmExportError> {
     let mut output = String::new();
 
     output.push_str("OPENQASM 3.0;\n");

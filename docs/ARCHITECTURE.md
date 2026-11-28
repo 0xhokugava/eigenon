@@ -1,6 +1,7 @@
 # Architecture
 
-Project separates circuit construction from low-level state-vector execution.
+Project separates circuit construction, backend-independent representation,
+and low-level execution.
 
 Custom CLI circuit follows this path:
 
@@ -9,6 +10,8 @@ command-line arguments
 → GateSpec parsing
 → qubit validation
 → Circuit construction
+→ CircuitIr
+→ selected CircuitBackend
 → state-vector execution
 → Dirac notation output
 ```
@@ -21,7 +24,9 @@ eigenon run --qubits 2 --gate h:0 --gate cnot:0,1
 
 ## Circuit API
 
-Circuit API stores quantum operations in execution order and dispatches them to the simulator backend.
+Circuit API stores quantum operations in execution order inside an immutable
+backend-independent `CircuitIr`. The default `run()` convenience method uses
+`StateVectorBackend`, while `run_with()` accepts any `CircuitBackend`.
 
 ```rust
 use eigenon::circuit::core::Circuit;
@@ -31,7 +36,21 @@ circuit.h(0).cnot(0, 1);
 let state = circuit.run();
 ```
 
-Measurement remains separate from deterministic circuit execution.
+Backends receive semantic operations rather than engine matrices:
+
+```text
+Circuit builder
+    ↓
+CircuitIr { qubits, classical bits, operations }
+    ├── StateVectorBackend
+    ├── OpenQASM 2/3 exporters
+    ├── analyzers and optimization passes
+    └── future GPU, tensor-network, and remote backends
+```
+
+Existing `Circuit::run()` and circuit-based OpenQASM functions are compatibility
+wrappers over the IR APIs. Backend errors and output types pass through
+`Circuit::run_with()` unchanged.
 
 ## State-Vector Representation
 
@@ -193,7 +212,7 @@ against Qiskit reference circuits.
 
 ## Interoperability
 
-The circuit operation representation is shared by execution, import and export.
+The `CircuitIr` representation is shared by execution, import and export.
 Eigenon imports a supported OpenQASM 2.0 subset and exports supported circuits
 as OpenQASM 2.0 or OpenQASM 3.0. External Qiskit scripts validate selected
 algorithms and OpenQASM interoperability.
@@ -254,9 +273,9 @@ apply       → add the operation to Circuit
 
 - `benches/`: Performance benchmarks.
 - `src/algorithms/`: Algorithm-level demos and helpers, including Deutsch, Deutsch-Jozsa and Grover search.
-- `src/circuit/`: High-level circuit abstraction, operation representation and reusable circuit catalog.
+- `src/circuit/`: High-level builder, backend-independent IR, backend contract, semantic operations and reusable circuit catalog.
 - `src/cli/`: Command definitions and typed gate specification parsing.
-- `src/engine/`: Matrix-free execution, gate constants, measurement and state-vector utilities.
+- `src/engine/`: Matrix-free execution, the default statevector backend, gate constants, measurement and state-vector utilities.
 - `src/experiments/`: Modular educational and verification experiments.
     - `circuit_demos/`: User-facing demos built with the Circuit API.
     - `engine_verification/`: Low-level verification experiments for in-place execution.
@@ -271,6 +290,7 @@ apply       → add the operation to Circuit
 - `tests/snapshots/`: Stable OpenQASM output snapshots.
 - `validation/`: External validation scripts and notes for comparing simulator behavior against reference frameworks such as Qiskit.
 
-The current design intentionally keeps the circuit representation simple. More
-general intermediate representations, optimization passes and additional
-backends should be introduced only when a concrete use case requires them.
+The IR intentionally remains a small ordered semantic operation list. It
+creates a stable consumer boundary without prematurely selecting a graph form
+or optimization policy. Richer passes and additional backends can now be added
+without changing the Circuit builder API.
