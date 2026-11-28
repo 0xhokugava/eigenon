@@ -1,12 +1,32 @@
 use super::gate_spec::GateSpec;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(version, about, long_about = None)]
+#[command(
+    version,
+    about,
+    long_about = None,
+    disable_version_flag = true
+)]
 pub struct Cli {
+    /// Select terminal-oriented text or the versioned JSON protocol
+    #[arg(long, value_enum, global = true, default_value_t = OutputFormat::Human)]
+    pub format: OutputFormat,
+
+    /// Print Eigenon version information
+    #[arg(short = 'V', long, action = ArgAction::SetTrue)]
+    pub version: bool,
+
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, ValueEnum)]
+pub enum OutputFormat {
+    #[default]
+    Human,
+    Json,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -39,6 +59,8 @@ pub enum VerifyCommand {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Report supported commands, formats and OpenQASM features
+    Capabilities,
     /// Run an existing demo
     Demo {
         #[command(subcommand)]
@@ -73,6 +95,10 @@ pub enum Commands {
     ImportOpenqasm {
         /// OpenQASM 2.0 source file
         #[arg(short, long, value_name = "FILE")]
-        file: PathBuf,
+        file: Option<PathBuf>,
+
+        /// Read OpenQASM 2.0 source from standard input
+        #[arg(long, conflicts_with = "file")]
+        stdin: bool,
     },
 }

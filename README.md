@@ -394,6 +394,21 @@ indexed measurements, `id`, `x`, `y`, `z`, `h`, `s`, and `t`, plus `CX`, `cx`,
 whole-register operations, control flow, reset, barriers, and multiple
 registers return explicit errors. OpenQASM 3 import is not currently supported.
 
+## Machine-readable CLI
+
+IDE plugins and automation can request the versioned JSON protocol explicitly:
+
+```bash
+eigenon --version --format json
+eigenon capabilities --format json
+eigenon run --qubits 2 --gate h:0 --gate cnot:0,1 --format json
+eigenon import-openqasm --stdin --format json < circuit.qasm
+```
+
+Human-readable output remains the default. See
+[`docs/CLI_PROTOCOL.md`](docs/CLI_PROTOCOL.md) for schemas, diagnostics,
+source ranges, exit codes, stdin behavior and the compatibility policy.
+
 ## Development
 
 Run the test suite:
@@ -459,6 +474,7 @@ required CI checks and the full pull request checklist.
 ## Documentation
 
 * [Architecture and implementation](docs/ARCHITECTURE.md)
+* [Machine-readable CLI protocol](docs/CLI_PROTOCOL.md)
 * [Development roadmap](docs/ROADMAP.md)
 * [Reproducible experiments](docs/EXPERIMENTS.md)
 * [Issue triage and label policy](docs/TRIAGE.md)
