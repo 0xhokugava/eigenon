@@ -8,6 +8,7 @@
 * [x] Matrix-free CNOT execution
 * [x] Generic in-place `k`-qubit gate application
 * [x] Direct valid-base iteration for generic `k`-qubit gates
+* [x] Backend-independent circuit IR and statevector backend boundary
 * [x] Circuit API
 * [x] X, Y, Z, H, S, T, I, CNOT and CZ gates
 * [x] Dirac notation output

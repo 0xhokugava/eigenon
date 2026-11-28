@@ -1,4 +1,4 @@
-use crate::circuit::core::Circuit;
+use crate::circuit::ir::CircuitIr;
 use crate::circuit::operation::{GateKind, Operation};
 use crate::export::openqasm::OpenQasmExportError;
 
@@ -9,7 +9,7 @@ pub enum OpenQasmVersion {
 }
 
 pub fn write_operations(
-    circuit: &Circuit,
+    circuit: &CircuitIr,
     output: &mut String,
     version: OpenQasmVersion,
 ) -> Result<(), OpenQasmExportError> {

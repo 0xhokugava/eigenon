@@ -1,12 +1,8 @@
+use crate::circuit::backend::CircuitBackend;
+use crate::circuit::ir::CircuitIr;
 use crate::circuit::operation::{GateKind, Operation};
-use crate::engine::constants::{
-    gate_cnot, gate_cz, gate_h, gate_rx, gate_ry, gate_rz, gate_s, gate_t, gate_u, gate_x, gate_y,
-    gate_z, identity,
-};
-use crate::engine::measurement::measure_qubit_inplace;
-use crate::engine::ops::{apply_controlled_single_qubit_gate_inplace, apply_k_qubit_gate_inplace};
-use crate::engine::utils::q0_n;
-use ndarray::{Array2, ArrayD};
+use crate::engine::statevector_backend::StateVectorBackend;
+use ndarray::ArrayD;
 use num_complex::Complex64;
 
 /// A quantum circuit containing semantic operations in execution order.
@@ -18,29 +14,7 @@ use num_complex::Complex64;
 /// Qubit `0` is the least significant bit. Controlled gates use
 /// `control, target` argument order.
 pub struct Circuit {
-    n_qubits: usize,
-    n_classical_bits: usize,
-    operations: Vec<Operation>,
-}
-
-/// Maps a semantic single-qubit gate kind to its matrix representation.
-///
-/// Matrix construction is kept at the execution boundary so that the circuit
-/// itself preserves gate identity for export and inspection.
-fn matrix_for_gate(gate: GateKind) -> Array2<Complex64> {
-    match gate {
-        GateKind::X => gate_x(),
-        GateKind::Y => gate_y(),
-        GateKind::Z => gate_z(),
-        GateKind::H => gate_h(),
-        GateKind::S => gate_s(),
-        GateKind::T => gate_t(),
-        GateKind::I => identity(),
-        GateKind::Rx(theta) => gate_rx(theta),
-        GateKind::Ry(theta) => gate_ry(theta),
-        GateKind::Rz(theta) => gate_rz(theta),
-        GateKind::U { theta, phi, lambda } => gate_u(theta, phi, lambda),
-    }
+    ir: CircuitIr,
 }
 
 fn validate_angle(name: &str, angle: f64) {
@@ -56,9 +30,7 @@ impl Circuit {
     pub fn new(n_qubits: usize) -> Self {
         assert!(n_qubits > 0, "Circuit must contain at least one qubit");
         Self {
-            n_qubits,
-            n_classical_bits: 0,
-            operations: Vec::new(),
+            ir: CircuitIr::new(n_qubits, 0),
         }
     }
 
@@ -74,9 +46,7 @@ impl Circuit {
         assert!(n_qubits > 0, "Circuit must contain at least one qubit");
 
         Self {
-            n_qubits,
-            n_classical_bits,
-            operations: Vec::new(),
+            ir: CircuitIr::new(n_qubits, n_classical_bits),
         }
     }
 
@@ -86,14 +56,13 @@ impl Circuit {
     /// Matrix application happens later in `run()`.
     fn add_single_qubit_gate(&mut self, gate: GateKind, target: usize) -> &mut Self {
         assert!(
-            target < self.n_qubits,
+            target < self.n_qubits(),
             "Target qubit {} is out of range for {}-qubit circuit",
             target,
-            self.n_qubits
+            self.n_qubits()
         );
 
-        self.operations
-            .push(Operation::SingleQubit { gate, target });
+        self.ir.push(Operation::SingleQubit { gate, target });
 
         self
     }
@@ -104,12 +73,12 @@ impl Circuit {
     /// For multiple qubits this is implemented as an MCZ with the highest-index
     /// qubit as a target and all lower-index qubits as controls.
     fn phase_flip_all_ones(&mut self) -> &mut Self {
-        if self.n_qubits == 1 {
+        if self.n_qubits() == 1 {
             self.z(0);
             return self;
         }
 
-        let target = self.n_qubits - 1;
+        let target = self.n_qubits() - 1;
         let controls: Vec<usize> = (0..target).collect();
 
         self.mcz(&controls, target)
@@ -117,17 +86,17 @@ impl Circuit {
 
     fn validate_control_target(&self, control: usize, target: usize) {
         assert!(
-            control < self.n_qubits,
+            control < self.n_qubits(),
             "Control qubit {} is out of range for {}-qubit circuit",
             control,
-            self.n_qubits
+            self.n_qubits()
         );
 
         assert!(
-            target < self.n_qubits,
+            target < self.n_qubits(),
             "Target qubit {} is out of range for {}-qubit circuit",
             target,
-            self.n_qubits
+            self.n_qubits()
         );
 
         assert_ne!(
@@ -143,18 +112,18 @@ impl Circuit {
         );
 
         assert!(
-            target < self.n_qubits,
+            target < self.n_qubits(),
             "Target qubit {} is out of range for {}-qubit circuit",
             target,
-            self.n_qubits
+            self.n_qubits()
         );
 
         for &control in controls {
             assert!(
-                control < self.n_qubits,
+                control < self.n_qubits(),
                 "Control qubit {} is out of range for {}-qubit circuit",
                 control,
-                self.n_qubits
+                self.n_qubits()
             );
 
             assert_ne!(
@@ -176,19 +145,24 @@ impl Circuit {
 
     /// Returns the number of qubits in the circuit.
     pub fn n_qubits(&self) -> usize {
-        self.n_qubits
+        self.ir.n_qubits()
     }
 
     /// Returns the number of classical bits allocated for the circuit.
     pub fn n_classical_bits(&self) -> usize {
-        self.n_classical_bits
+        self.ir.n_classical_bits()
     }
 
     /// Returns the scheduled semantic operations.
     ///
     /// This is intended for inspection and export layers.
     pub fn operations(&self) -> &[Operation] {
-        &self.operations
+        self.ir.operations()
+    }
+
+    /// Returns the backend-independent intermediate representation.
+    pub fn ir(&self) -> &CircuitIr {
+        &self.ir
     }
 
     /// Adds a Hadamard gate on `target`.
@@ -312,7 +286,7 @@ impl Circuit {
 
     /// Adds a Hadamard gate to every qubit in ascending index order.
     pub fn h_all(&mut self) -> &mut Self {
-        for qubit in 0..self.n_qubits {
+        for qubit in 0..self.n_qubits() {
             self.h(qubit);
         }
 
@@ -327,7 +301,7 @@ impl Circuit {
     /// `control` and `target` are the same qubit.
     pub fn cnot(&mut self, control: usize, target: usize) -> &mut Self {
         self.validate_control_target(control, target);
-        self.operations.push(Operation::Cnot { control, target });
+        self.ir.push(Operation::Cnot { control, target });
         self
     }
 
@@ -339,7 +313,7 @@ impl Circuit {
     /// `control` and `target` are the same qubit.
     pub fn cz(&mut self, control: usize, target: usize) -> &mut Self {
         self.validate_control_target(control, target);
-        self.operations.push(Operation::Cz { control, target });
+        self.ir.push(Operation::Cz { control, target });
         self
     }
 
@@ -353,7 +327,7 @@ impl Circuit {
     /// register, a control is duplicated or the target is also a control.
     pub fn mcx(&mut self, controls: &[usize], target: usize) -> &mut Self {
         self.validate_controls_target(controls, target);
-        self.operations.push(Operation::Mcx {
+        self.ir.push(Operation::Mcx {
             controls: controls.to_vec(),
             target,
         });
@@ -370,7 +344,7 @@ impl Circuit {
     /// register, a control is duplicated or the target is also a control.
     pub fn mcz(&mut self, controls: &[usize], target: usize) -> &mut Self {
         self.validate_controls_target(controls, target);
-        self.operations.push(Operation::Mcz {
+        self.ir.push(Operation::Mcz {
             controls: controls.to_vec(),
             target,
         });
@@ -392,13 +366,13 @@ impl Circuit {
     /// quantum register.
     pub fn phase_oracle(&mut self, target_index: usize) -> &mut Self {
         assert!(
-            target_index < (1usize << self.n_qubits),
+            target_index < (1usize << self.n_qubits()),
             "Target index {} is out of range for {} qubits",
             target_index,
-            self.n_qubits
+            self.n_qubits()
         );
 
-        for qubit in 0..self.n_qubits {
+        for qubit in 0..self.n_qubits() {
             if ((target_index >> qubit) & 1) == 0 {
                 self.x(qubit);
             }
@@ -406,7 +380,7 @@ impl Circuit {
 
         self.phase_flip_all_ones();
 
-        for qubit in 0..self.n_qubits {
+        for qubit in 0..self.n_qubits() {
             if ((target_index >> qubit) & 1) == 0 {
                 self.x(qubit);
             }
@@ -421,12 +395,12 @@ impl Circuit {
     /// construction and schedules all operations through the Circuit API.
     pub fn diffusion(&mut self) -> &mut Self {
         self.h_all();
-        for qubit in 0..self.n_qubits {
+        for qubit in 0..self.n_qubits() {
             self.x(qubit);
         }
 
         self.phase_flip_all_ones();
-        for qubit in 0..self.n_qubits {
+        for qubit in 0..self.n_qubits() {
             self.x(qubit);
         }
 
@@ -450,20 +424,20 @@ impl Circuit {
     /// Panics when either index is outside its corresponding register.
     pub fn measure(&mut self, qubit: usize, classical_bit: usize) -> &mut Self {
         assert!(
-            qubit < self.n_qubits,
+            qubit < self.n_qubits(),
             "Qubit {} is out of range for {}-qubit circuit",
             qubit,
-            self.n_qubits
+            self.n_qubits()
         );
 
         assert!(
-            classical_bit < self.n_classical_bits,
+            classical_bit < self.n_classical_bits(),
             "Classical bit {} is out of range for {}-bit classical register",
             classical_bit,
-            self.n_classical_bits
+            self.n_classical_bits()
         );
 
-        self.operations.push(Operation::Measure {
+        self.ir.push(Operation::Measure {
             qubit,
             classical_bit,
         });
@@ -483,69 +457,33 @@ impl Circuit {
     /// register.
     pub fn measure_all(&mut self) -> &mut Self {
         assert!(
-            self.n_classical_bits >= self.n_qubits,
+            self.n_classical_bits() >= self.n_qubits(),
             "measure_all requires at least as many classical bits as qubits"
         );
 
-        for qubit in 0..self.n_qubits {
+        for qubit in 0..self.n_qubits() {
             self.measure(qubit, qubit);
         }
 
         self
     }
 
-    /// Executes all scheduled operations on the initial `|0...0>` state.
+    /// Executes this circuit with a caller-provided backend.
     ///
-    /// The circuit stores semantic operations. During execution each operation
-    /// is mapped to the corresponding matrix or controlled-gate engine call.
-    /// Operations are applied sequentially in insertion order. A `Measure`
-    /// operation collapses the state to the subspace consistent with the
-    /// sampled outcome, per the Born rule.
+    /// The backend receives only the immutable, backend-independent IR. Its
+    /// output and error types are preserved without translation.
+    pub fn run_with<B: CircuitBackend>(&self, backend: &mut B) -> Result<B::Output, B::Error> {
+        backend.execute(&self.ir)
+    }
+
+    /// Executes all scheduled operations with the default statevector backend.
     ///
     /// This method returns only the final quantum state. It does not return a
     /// classical register. Each call starts again from `|0...0>`, so circuits
     /// containing measurement operations may produce different final states
     /// on repeated runs.
     pub fn run(&self) -> ArrayD<Complex64> {
-        let mut state = q0_n(self.n_qubits);
-
-        for operation in &self.operations {
-            match operation {
-                Operation::SingleQubit { gate, target } => {
-                    let matrix = matrix_for_gate(*gate);
-                    apply_k_qubit_gate_inplace(&mut state, &matrix, &[*target]);
-                }
-
-                Operation::Cnot { control, target } => {
-                    let matrix = gate_cnot();
-                    apply_k_qubit_gate_inplace(&mut state, &matrix, &[*control, *target]);
-                }
-
-                Operation::Cz { control, target } => {
-                    let matrix = gate_cz();
-                    apply_k_qubit_gate_inplace(&mut state, &matrix, &[*control, *target]);
-                }
-
-                Operation::Mcx { controls, target } => {
-                    let matrix = gate_x();
-                    apply_controlled_single_qubit_gate_inplace(
-                        &mut state, &matrix, controls, *target,
-                    );
-                }
-
-                Operation::Mcz { controls, target } => {
-                    let matrix = gate_z();
-                    apply_controlled_single_qubit_gate_inplace(
-                        &mut state, &matrix, controls, *target,
-                    );
-                }
-
-                Operation::Measure { qubit, .. } => {
-                    measure_qubit_inplace(&mut state, *qubit);
-                }
-            }
-        }
-
-        state
+        self.run_with(&mut StateVectorBackend)
+            .unwrap_or_else(|error| match error {})
     }
 }
