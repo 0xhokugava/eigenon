@@ -33,6 +33,11 @@ cargo bench --bench variational_bench
 
 Criterion writes HTML reports under `target/criterion/`.
 
+Memory use needs a different methodology from timed Criterion samples. See
+[`docs/MEMORY_SCALING.md`](../docs/MEMORY_SCALING.md) for deterministic buffer
+models, practical limits, the scaling graph, and an allocator-backed release
+probe.
+
 ## Parameterized-gate benchmark groups
 
 `parameterized_matrix_construction` isolates the cost of constructing the

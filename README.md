@@ -414,6 +414,20 @@ Run only the parameterized-gate benchmarks:
 cargo bench --bench parameterized_gate_bench
 ```
 
+Generate measured and modeled memory-scaling data:
+
+```bash
+cargo run --release --example memory_scaling -- --max-qubits 10 \
+  --model-csv memory-scaling-model.csv \
+  > memory-scaling-observed-requests.csv
+```
+
+The modeled CSV destination must be a new path; existing files are never
+overwritten.
+
+See [`docs/MEMORY_SCALING.md`](docs/MEMORY_SCALING.md) for the exact buffer
+model, scaling graph, practical limits, and measurement boundaries.
+
 See [`benches/README.md`](benches/README.md) for the benchmark groups,
 measurement boundaries and guidance for interpreting Criterion results.
 
