@@ -308,6 +308,153 @@ fn test_k_qubit_gate_k3() {
     assert_states_close(&state_inplace, &expected);
 }
 
+fn apply_k_qubit_gate_skipping_reference(
+    state: &mut ArrayD<Complex64>,
+    gate: &Array2<Complex64>,
+    targets: &[usize],
+) {
+    let k = targets.len();
+    let dim = 1usize << k;
+    let mut target_mask = 0usize;
+    for &target in targets {
+        target_mask |= 1usize << target;
+    }
+
+    let mut indices = vec![0usize; dim];
+    let mut block = vec![Complex64::new(0.0, 0.0); dim];
+    let mut result = vec![Complex64::new(0.0, 0.0); dim];
+
+    for base in 0..state.len() {
+        if base & target_mask != 0 {
+            continue;
+        }
+        for j in 0..dim {
+            let mut index = base;
+            for (position, &target) in targets.iter().enumerate() {
+                if (j >> (k - 1 - position)) & 1 == 1 {
+                    index |= 1usize << target;
+                }
+            }
+            indices[j] = index;
+            block[j] = state[index];
+        }
+        for row in 0..dim {
+            result[row] = (0..dim)
+                .map(|column| gate[[row, column]] * block[column])
+                .sum();
+        }
+        for j in 0..dim {
+            state[indices[j]] = result[j];
+        }
+    }
+}
+
+fn ordered_target_selections(n_qubits: usize, count: usize) -> Vec<Vec<usize>> {
+    fn visit(
+        n_qubits: usize,
+        count: usize,
+        current: &mut Vec<usize>,
+        selections: &mut Vec<Vec<usize>>,
+    ) {
+        if current.len() == count {
+            selections.push(current.clone());
+            return;
+        }
+        for target in 0..n_qubits {
+            if !current.contains(&target) {
+                current.push(target);
+                visit(n_qubits, count, current, selections);
+                current.pop();
+            }
+        }
+    }
+
+    let mut selections = Vec::new();
+    visit(n_qubits, count, &mut Vec::new(), &mut selections);
+    selections
+}
+
+#[test]
+fn direct_base_iteration_matches_skipping_reference_exhaustively() {
+    for n_qubits in 1..=6 {
+        let size = 1usize << n_qubits;
+        let state = Array1::from_shape_fn(size, |index| {
+            Complex64::new(
+                (index + 1) as f64 / size as f64,
+                (size - index) as f64 / (2 * size) as f64,
+            )
+        })
+        .into_dyn();
+
+        for k in 0..=n_qubits.min(3) {
+            let dim = 1usize << k;
+            let gate = Array2::from_shape_fn((dim, dim), |(row, column)| {
+                let value = row * dim + column + 1;
+                Complex64::new(value as f64 / (dim * dim) as f64, -(value as f64) / 100.0)
+            });
+
+            for targets in ordered_target_selections(n_qubits, k) {
+                let mut expected = state.clone();
+                apply_k_qubit_gate_skipping_reference(&mut expected, &gate, &targets);
+
+                let mut actual = state.clone();
+                apply_k_qubit_gate_inplace(&mut actual, &gate, &targets);
+
+                assert_states_close(&actual, &expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn all_qubits_as_targets_are_processed_as_one_block() {
+    let n_qubits = 5;
+    let targets = [4, 1, 3, 0, 2];
+    let dim = 1usize << n_qubits;
+    let gate = Array2::from_shape_fn((dim, dim), |(row, column)| {
+        if row == (column + 1) % dim {
+            Complex64::new(1.0, 0.0)
+        } else {
+            Complex64::new(0.0, 0.0)
+        }
+    });
+    let state = Array1::from_shape_fn(dim, |index| Complex64::new(index as f64, 0.0)).into_dyn();
+
+    let mut expected = state.clone();
+    apply_k_qubit_gate_skipping_reference(&mut expected, &gate, &targets);
+    let mut actual = state;
+    apply_k_qubit_gate_inplace(&mut actual, &gate, &targets);
+
+    assert_states_close(&actual, &expected);
+}
+
+#[test]
+#[should_panic(expected = "Duplicate target qubit: 1")]
+fn k_qubit_gate_rejects_duplicate_targets() {
+    let mut state = q0_n(3);
+    let gate = Array2::from_diag_elem(4, Complex64::new(1.0, 0.0));
+
+    apply_k_qubit_gate_inplace(&mut state, &gate, &[1, 1]);
+}
+
+#[test]
+#[should_panic(expected = "Target qubit 3 is out of range")]
+fn k_qubit_gate_rejects_out_of_range_targets() {
+    let mut state = q0_n(3);
+    let gate = Array2::from_diag_elem(2, Complex64::new(1.0, 0.0));
+
+    apply_k_qubit_gate_inplace(&mut state, &gate, &[3]);
+}
+
+#[test]
+#[should_panic]
+fn k_qubit_gate_rejects_non_power_of_two_state_lengths() {
+    let mut state = Array1::zeros(6).into_dyn();
+    let gate = Array2::from_diag_elem(2, Complex64::new(1.0, 0.0));
+
+    apply_k_qubit_gate_inplace(&mut state, &gate, &[0]);
+}
+
 fn basis_state(n_qubits: usize, index: usize) -> ArrayD<Complex64> {
     let mut state = Array1::zeros(1usize << n_qubits);
     state[index] = Complex64::new(1.0, 0.0);

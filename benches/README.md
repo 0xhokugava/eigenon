@@ -13,6 +13,12 @@ Run only the parameterized-gate suite with:
 cargo bench --bench parameterized_gate_bench
 ```
 
+Run the generic k-qubit base-iteration comparison with:
+
+```bash
+cargo bench --bench gate_bench -- k_qubit_base_iteration
+```
+
 Run only the observable suite with:
 
 ```bash
@@ -32,6 +38,15 @@ cargo bench --bench variational_bench
 ```
 
 Criterion writes HTML reports under `target/criterion/`.
+
+## Generic k-qubit base iteration
+
+`k_qubit_base_iteration` compares the former full-state scan plus skip branch
+with direct enumeration of only bases whose target bits are zero. Both variants
+perform the same gate arithmetic on cloned 16-qubit inputs; Criterion batching
+keeps state cloning outside the measured interval. Cases cover one, two, four,
+and six non-adjacent target qubits, and throughput is reported in independent
+amplitude blocks processed per second.
 
 Memory use needs a different methodology from timed Criterion samples. See
 [`docs/MEMORY_SCALING.md`](../docs/MEMORY_SCALING.md) for deterministic buffer
