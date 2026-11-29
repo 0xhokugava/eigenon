@@ -214,10 +214,10 @@ fn qiskit_validates_openqasm3_import_round_trip_and_broadcasting() {
                   include \"stdgates.inc\";\n\
                   qubit control;\n\
                   qubit[2] targets;\n\
-                  bit[2] output;\n\
+                  bit[2] result;\n\
                   h control;\n\
                   cx control, targets;\n\
-                  output = measure targets;\n";
+                  result = measure targets;\n";
 
     let original = validate_with_qiskit("openqasm3_import_source", source);
     let imported = import_openqasm3(source).unwrap();
