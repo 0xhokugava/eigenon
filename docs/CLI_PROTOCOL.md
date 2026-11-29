@@ -47,12 +47,12 @@ shape. Error responses omit `result` and contain one or more diagnostics:
   "diagnostics": [
     {
       "severity": "error",
-      "code": "unsupported_openqasm_version",
-      "message": "OpenQASM 3 import is not supported yet at 1:10; current importer supports only the OpenQASM 2.0 subset",
+      "code": "unsupported_openqasm_feature",
+      "message": "unsupported OpenQASM feature `reset` at 3:1",
       "source": {
         "path": "circuit.qasm",
-        "start": { "line": 1, "column": 10 },
-        "end": { "line": 1, "column": 11 }
+        "start": { "line": 3, "column": 1 },
+        "end": { "line": 3, "column": 2 }
       }
     }
   ]
@@ -110,7 +110,7 @@ eigenon export-openqasm \
 The generated source is stored in `result.source`; no raw OpenQASM is mixed
 with the JSON stream.
 
-### Import and execute OpenQASM 2.0
+### Import and execute OpenQASM 2.0 or OpenQASM 3
 
 File input:
 
@@ -125,9 +125,19 @@ eigenon import-openqasm --stdin --format json < circuit.qasm
 ```
 
 Exactly one of `--file` and `--stdin` is required. The result contains register
-and operation counts plus the structured final statevector. Inputs are limited
-to 8 MiB, must be valid UTF-8, and `--file` must refer to a regular file. The
-`capabilities` result exposes all resource limits for feature detection.
+and operation counts, the detected OpenQASM dialect, and the structured final
+statevector. OpenQASM 3 support covers the static phase-one subset: optional
+3.x header, `stdgates.inc`, `qubit`/`bit` declarations, fixed gates,
+register-wide broadcasting, and assignment measurements. Later-phase features
+such as parameterized gates, reset and classical control return source-located
+diagnostics. Inputs are limited to 8 MiB, must be valid UTF-8, and `--file` must
+refer to a regular file. Import accepts at most 1,000,000 lexical tokens and
+may expand to at most 1,000,000 operations; register-wide OpenQASM 3 statements
+count after broadcasting. The `capabilities` result exposes these as
+`max_openqasm_tokens` and `max_openqasm_operations` alongside all other
+resource limits for feature detection. Qubit and execution-work limits are
+enforced while OpenQASM 3 is lowered, before oversized broadcasts are
+materialized.
 
 Interactive `demo` and `verify` commands intentionally remain human-only in
 protocol version 1 because their educational routines write multi-step terminal

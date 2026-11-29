@@ -1,6 +1,6 @@
 use eigenon::circuit::core::Circuit;
 use eigenon::export::openqasm::{OpenQasmExportError, export_openqasm2, export_openqasm3};
-use eigenon::import::openqasm::import_openqasm2;
+use eigenon::import::openqasm::{import_openqasm2, import_openqasm3};
 use std::fs;
 use std::process::Command;
 
@@ -204,5 +204,41 @@ fn qiskit_validates_openqasm2_import_round_trip() {
     for expected in ["Qubits: 3", "Classical bits: 4", "q[1] -> c[3]"] {
         assert!(original.contains(expected));
         assert!(round_trip.contains(expected));
+    }
+}
+
+#[test]
+#[ignore]
+fn qiskit_validates_openqasm3_import_round_trip_and_broadcasting() {
+    let source = "OPENQASM 3.0;\n\
+                  include \"stdgates.inc\";\n\
+                  qubit control;\n\
+                  qubit[2] targets;\n\
+                  bit[2] output;\n\
+                  h control;\n\
+                  cx control, targets;\n\
+                  output = measure targets;\n";
+
+    let original = validate_with_qiskit("openqasm3_import_source", source);
+    let imported = import_openqasm3(source).unwrap();
+    let exported = export_openqasm3(&imported).unwrap();
+    let round_trip = validate_with_qiskit("openqasm3_import_round_trip", &exported);
+
+    for expected in [
+        "Qubits: 3",
+        "Classical bits: 2",
+        "A(000) = 0.707106781187+0.000000000000i",
+        "A(111) = 0.707106781187+0.000000000000i",
+        "q[1] -> c[0]",
+        "q[2] -> c[1]",
+    ] {
+        assert!(
+            original.contains(expected),
+            "missing `{expected}` in source"
+        );
+        assert!(
+            round_trip.contains(expected),
+            "missing `{expected}` after round trip"
+        );
     }
 }

@@ -227,11 +227,18 @@ OpenQASM 2.0 import has three stages:
 source text → tokens and syntax tree → semantic validation → Circuit operations
 ```
 
-The importer accepts one quantum register, an optional classical register,
-`qelib1.inc`, fixed gates represented by `GateKind`, controlled gates through
-`ccx`, and indexed measurements. It validates all indices and operand
-relationships before calling the panic-based `Circuit` builder API. Unsupported
-features return source-located errors instead of being ignored.
+The OpenQASM 2 importer accepts one quantum register, an optional classical
+register, `qelib1.inc`, fixed gates represented by `GateKind`, controlled gates
+through `ccx`, and indexed measurements. The separate phased OpenQASM 3 parser
+accepts `stdgates.inc`, multiple scalar or register `qubit`/`bit` declarations,
+fixed gates, standard register broadcasting, and assignment measurements. It
+flattens registers in declaration order and bounds broadcast expansion before
+allocating operations. The one-million-token and one-million-operation bounds
+are part of the public import contract and machine-readable CLI capabilities. CLI-specific qubit and
+execution-work budgets are also checked during OpenQASM 3 lowering rather than
+after constructing an oversized circuit. Both parsers validate all indices and operand
+relationships before calling the panic-based `Circuit` builder API.
+Unsupported features return source-located errors instead of being ignored.
 
 The `import-openqasm --file <FILE>` CLI command owns file-system access and
 passes the loaded string into the importer. After a successful import it runs
@@ -239,13 +246,10 @@ the resulting circuit and prints its register counts, operation count and final
 state. Keeping file access outside the parser allows the library API to remain
 usable with in-memory or externally supplied OpenQASM source.
 
-Before parsing as OpenQASM 2.0, the importer recognizes an explicit 3.x version
-and unambiguous headerless OpenQASM 3 markers such as `stdgates.inc`, `qubit`
-and `bit`. These inputs receive a dedicated unsupported-version error instead
-of a misleading OpenQASM 2.0 syntax error. OpenQASM 3 lowering remains outside
-the current importer scope.
-
-Parameterized gate import, multiple registers and additional framework
+The CLI auto-selector recognizes explicit versions and routes every headerless
+program to OpenQASM 3 because OpenQASM 2 requires a header. Valid OpenQASM 3 is
+therefore never routed through the OpenQASM 2 grammar. Parameterized gate
+import, runtime classical values, reset, control flow, and additional framework
 adapters remain future work.
 
 ## CLI Gate Representation

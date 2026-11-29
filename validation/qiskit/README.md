@@ -118,9 +118,11 @@ sequences exported in both versions.
 Measured circuits are parsed by Qiskit with their classical register and
 qubit-to-classical-bit mapping preserved.
 
-The ignored Rust integration suite also imports an external OpenQASM 2.0
-program into Eigenon, exports the resulting circuit again, and asks Qiskit to
-validate both the original and round-tripped forms.
+The ignored Rust integration suite also imports external OpenQASM 2.0 and
+supported OpenQASM 3 programs into Eigenon, exports the resulting circuits
+again, and asks Qiskit to validate both the original and round-tripped forms.
+The OpenQASM 3 case covers scalar/register declarations, gate broadcasting,
+multiple flattened registers, and register-wide measurement assignment.
 
 For statevector validation, final measurement operations are removed from a
 copy of the parsed circuit before calling `Statevector.from_instruction()`.

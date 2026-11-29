@@ -1,15 +1,58 @@
-//! OpenQASM 2.0 circuit import.
+//! OpenQASM 2.0 and phased OpenQASM 3 circuit import.
 //!
-//! The importer accepts one quantum register, an optional classical register,
-//! `qelib1.inc`, Eigenon's built-in single-qubit gates, `cx`, `cz`, `ccx`, and
-//! indexed measurements. Unsupported OpenQASM features are rejected explicitly
+//! The OpenQASM 2 importer accepts one quantum register, an optional classical
+//! register, `qelib1.inc`, fixed gates, and indexed measurements. The phased
+//! OpenQASM 3 importer adds multiple declarations, standard broadcasting, and
+//! assignment measurements. Unsupported features are rejected explicitly
 //! instead of being silently discarded.
 
 use crate::circuit::core::Circuit;
 use crate::circuit::operation::GateKind;
+use crate::import::openqasm3::parse_openqasm3;
 use std::fmt;
 
-/// Error returned when OpenQASM 2.0 source cannot be imported.
+/// Maximum number of operations produced by one OpenQASM import.
+///
+/// Register-wide OpenQASM 3 statements count after broadcasting. The bound
+/// prevents compact source text from expanding into an unbounded in-memory IR.
+pub const MAX_OPENQASM_OPERATIONS: usize = 1_000_000;
+
+/// Maximum number of lexical tokens accepted by one OpenQASM import.
+///
+/// This bounds memory amplification from punctuation-dense untrusted source.
+pub const MAX_OPENQASM_TOKENS: usize = 1_000_000;
+
+/// Resource categories used by [`OpenQasmImportError::ResourceLimit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenQasmResource {
+    /// Lexical token count.
+    Tokens,
+    /// Flattened quantum-bit count.
+    Qubits,
+    /// Operation count after register broadcasting.
+    Operations,
+    /// Estimated statevector work (`operations * 2^qubits`).
+    ExecutionWork,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpenQasmImportLimits {
+    pub max_qubits: Option<usize>,
+    pub max_operations: usize,
+    pub max_execution_work: Option<usize>,
+}
+
+impl OpenQasmImportLimits {
+    const fn library_default() -> Self {
+        Self {
+            max_qubits: None,
+            max_operations: MAX_OPENQASM_OPERATIONS,
+            max_execution_work: None,
+        }
+    }
+}
+
+/// Error returned when OpenQASM source cannot be imported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenQasmImportError {
     /// The source is not syntactically valid for the supported grammar.
@@ -21,7 +64,7 @@ pub enum OpenQasmImportError {
         /// Description of the syntax problem.
         message: String,
     },
-    /// The source declares an OpenQASM version other than 2.0.
+    /// The source declares an unsupported OpenQASM version.
     UnsupportedVersion {
         /// Version text found in the source.
         version: String,
@@ -75,6 +118,19 @@ pub enum OpenQasmImportError {
     },
     /// The program does not declare a quantum register.
     MissingQuantumRegister,
+    /// Import would exceed a configured resource bound.
+    ResourceLimit {
+        /// Resource whose configured limit was exceeded.
+        resource: OpenQasmResource,
+        /// Requested or projected amount.
+        requested: usize,
+        /// Configured maximum.
+        limit: usize,
+        /// One-based source line.
+        line: usize,
+        /// One-based source column.
+        column: usize,
+    },
 }
 
 impl fmt::Display for OpenQasmImportError {
@@ -91,7 +147,7 @@ impl fmt::Display for OpenQasmImportError {
                 column,
             } => write!(
                 f,
-                "unsupported OpenQASM version `{version}` at {line}:{column}; expected 2.0"
+                "unsupported OpenQASM version `{version}` at {line}:{column}; expected 2.0 or 3.x"
             ),
             Self::UnsupportedOpenQasm3 { line, column } => write!(
                 f,
@@ -99,7 +155,7 @@ impl fmt::Display for OpenQasmImportError {
             ),
             Self::UnsupportedInclude { path, line, column } => write!(
                 f,
-                "unsupported OpenQASM include `{path}` at {line}:{column}; only qelib1.inc is supported"
+                "unsupported OpenQASM include `{path}` at {line}:{column}; only the standard library for the selected dialect is supported"
             ),
             Self::UnsupportedFeature {
                 feature,
@@ -120,6 +176,24 @@ impl fmt::Display for OpenQasmImportError {
             Self::MissingQuantumRegister => {
                 write!(f, "OpenQASM program does not declare a quantum register")
             }
+            Self::ResourceLimit {
+                resource,
+                requested,
+                limit,
+                line,
+                column,
+            } => {
+                let name = match resource {
+                    OpenQasmResource::Tokens => "tokens",
+                    OpenQasmResource::Qubits => "qubits",
+                    OpenQasmResource::Operations => "expanded operations",
+                    OpenQasmResource::ExecutionWork => "execution work units",
+                };
+                write!(
+                    f,
+                    "OpenQASM import requests {requested} {name} at {line}:{column}; limit is {limit}"
+                )
+            }
         }
     }
 }
@@ -130,6 +204,33 @@ impl std::error::Error for OpenQasmImportError {}
 struct Location {
     line: usize,
     column: usize,
+}
+
+/// OpenQASM dialect selected by [`import_openqasm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenQasmDialect {
+    /// OpenQASM 2.0.
+    V2,
+    /// OpenQASM 3.x using Eigenon's phased static subset.
+    V3,
+}
+
+impl OpenQasmDialect {
+    /// Returns the stable protocol representation of this dialect.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::V2 => "2.0",
+            Self::V3 => "3.0",
+        }
+    }
+}
+
+/// Circuit plus the OpenQASM dialect detected by [`import_openqasm`].
+pub struct ImportedOpenQasm {
+    /// Imported circuit.
+    pub circuit: Circuit,
+    /// Detected source dialect.
+    pub dialect: OpenQasmDialect,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +298,7 @@ impl<'a> Lexer<'a> {
                     kind: TokenKind::Symbol('/'),
                     location,
                 });
+                ensure_token_limit(tokens.len(), location)?;
                 continue;
             }
 
@@ -244,6 +346,7 @@ impl<'a> Lexer<'a> {
             };
 
             tokens.push(Token { kind, location });
+            ensure_token_limit(tokens.len(), location)?;
         }
 
         tokens.push(Token {
@@ -333,6 +436,19 @@ impl<'a> Lexer<'a> {
 
         Err(syntax(location, "unterminated string literal"))
     }
+}
+
+fn ensure_token_limit(count: usize, location: Location) -> Result<(), OpenQasmImportError> {
+    if count > MAX_OPENQASM_TOKENS {
+        return Err(OpenQasmImportError::ResourceLimit {
+            resource: OpenQasmResource::Tokens,
+            requested: count,
+            limit: MAX_OPENQASM_TOKENS,
+            line: location.line,
+            column: location.column,
+        });
+    }
+    Ok(())
 }
 
 fn is_identifier_start(character: char) -> bool {
@@ -765,6 +881,211 @@ pub fn import_openqasm2(source: &str) -> Result<Circuit, OpenQasmImportError> {
     }
     let program = Parser::new(tokens).parse()?;
     lower_program(program)
+}
+
+/// Imports a program using Eigenon's phased OpenQASM 3 subset.
+///
+/// The version statement is optional. The supported subset contains
+/// `stdgates.inc`, scalar and register `qubit`/`bit` declarations, fixed gates
+/// represented by [`Circuit`], register-wide gate broadcasting, and assignment
+/// measurements. Multiple registers are flattened in declaration order;
+/// within every register index `0` remains the least-significant qubit.
+///
+/// Parameterized gates, reset, barriers, classical expressions, and control
+/// flow are recognized but return source-located
+/// [`OpenQasmImportError::UnsupportedFeature`] errors.
+///
+/// # Errors
+///
+/// Returns [`OpenQasmImportError`] for malformed input, unsupported language
+/// features, invalid references, or operations that cannot be represented by
+/// [`Circuit`].
+pub fn import_openqasm3(source: &str) -> Result<Circuit, OpenQasmImportError> {
+    parse_openqasm3(source, OpenQasmImportLimits::library_default())
+}
+
+/// Detects OpenQASM 2.0 versus OpenQASM 3.x and imports the program.
+///
+/// Headerless input is selected as OpenQASM 3 because OpenQASM 2.0 requires an
+/// explicit header while this phased OpenQASM 3 importer permits its header to
+/// be omitted.
+///
+/// # Errors
+///
+/// Returns [`OpenQasmImportError`] when dialect detection or import fails.
+pub fn import_openqasm(source: &str) -> Result<ImportedOpenQasm, OpenQasmImportError> {
+    import_openqasm_with_limits(source, OpenQasmImportLimits::library_default())
+}
+
+pub(crate) fn import_openqasm_for_execution(
+    source: &str,
+    max_qubits: usize,
+    max_execution_work: usize,
+) -> Result<ImportedOpenQasm, OpenQasmImportError> {
+    import_openqasm_with_limits(
+        source,
+        OpenQasmImportLimits {
+            max_qubits: Some(max_qubits),
+            max_operations: MAX_OPENQASM_OPERATIONS,
+            max_execution_work: Some(max_execution_work),
+        },
+    )
+}
+
+fn import_openqasm_with_limits(
+    source: &str,
+    limits: OpenQasmImportLimits,
+) -> Result<ImportedOpenQasm, OpenQasmImportError> {
+    let dialect = detect_openqasm_dialect(source)?;
+    let circuit = match dialect {
+        OpenQasmDialect::V2 => {
+            let tokens = Lexer::new(source).tokenize()?;
+            let program = Parser::new(tokens).parse()?;
+            lower_program(program)?
+        }
+        OpenQasmDialect::V3 => parse_openqasm3(source, limits)?,
+    };
+    Ok(ImportedOpenQasm { circuit, dialect })
+}
+
+fn detect_openqasm_dialect(source: &str) -> Result<OpenQasmDialect, OpenQasmImportError> {
+    let Some((offset, location)) = first_significant_offset(source)? else {
+        return Ok(OpenQasmDialect::V3);
+    };
+    let remaining = &source[offset..];
+    if !remaining.starts_with("OPENQASM")
+        || remaining["OPENQASM".len()..]
+            .chars()
+            .next()
+            .is_some_and(is_identifier_continue)
+    {
+        // OpenQASM 2 requires a header, while this OpenQASM 3 phase permits it
+        // to be omitted. Headerless input therefore belongs to the V3 parser,
+        // including valid-but-unsupported V3 statements.
+        return Ok(OpenQasmDialect::V3);
+    }
+
+    let after_keyword = offset + "OPENQASM".len();
+    let (version_offset, version_location) = skip_trivia(
+        source,
+        after_keyword,
+        Location {
+            line: location.line,
+            column: location.column + "OPENQASM".len(),
+        },
+    )?;
+    let version_text: String = source[version_offset..]
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || *character == '.')
+        .collect();
+    if version_text.is_empty() {
+        return Err(syntax(version_location, "expected OpenQASM version"));
+    }
+    match version_text.as_str() {
+        "2.0" => Ok(OpenQasmDialect::V2),
+        version if is_openqasm3_version(version) => Ok(OpenQasmDialect::V3),
+        other => Err(OpenQasmImportError::UnsupportedVersion {
+            version: other.to_string(),
+            line: version_location.line,
+            column: version_location.column,
+        }),
+    }
+}
+
+fn first_significant_offset(
+    source: &str,
+) -> Result<Option<(usize, Location)>, OpenQasmImportError> {
+    let (offset, location) = skip_trivia(source, 0, Location { line: 1, column: 1 })?;
+    Ok((offset < source.len()).then_some((offset, location)))
+}
+
+fn skip_trivia(
+    source: &str,
+    mut offset: usize,
+    mut location: Location,
+) -> Result<(usize, Location), OpenQasmImportError> {
+    while offset < source.len() {
+        let (next_offset, next_location) = skip_whitespace(source, offset, location);
+        offset = next_offset;
+        location = next_location;
+        if offset == source.len() {
+            return Ok((offset, location));
+        }
+        if source[offset..].starts_with("//") {
+            while offset < source.len() {
+                let (next, updated, character) = advance_source(source, offset, location);
+                offset = next;
+                location = updated;
+                if character == '\n' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if source[offset..].starts_with("/*") {
+            let comment_location = location;
+            let (next, updated, _) = advance_source(source, offset, location);
+            let (next, updated, _) = advance_source(source, next, updated);
+            offset = next;
+            location = updated;
+            let mut terminated = false;
+            while offset < source.len() {
+                if source[offset..].starts_with("*/") {
+                    let (next, updated, _) = advance_source(source, offset, location);
+                    let (next, updated, _) = advance_source(source, next, updated);
+                    offset = next;
+                    location = updated;
+                    terminated = true;
+                    break;
+                }
+                let (next, updated, _) = advance_source(source, offset, location);
+                offset = next;
+                location = updated;
+            }
+            if !terminated {
+                return Err(syntax(comment_location, "unterminated block comment"));
+            }
+            continue;
+        }
+        return Ok((offset, location));
+    }
+    Ok((offset, location))
+}
+
+fn skip_whitespace(source: &str, mut offset: usize, mut location: Location) -> (usize, Location) {
+    while offset < source.len() {
+        let character = source[offset..]
+            .chars()
+            .next()
+            .expect("offset is within source");
+        if !character.is_whitespace() {
+            break;
+        }
+        let (next, updated, _) = advance_source(source, offset, location);
+        offset = next;
+        location = updated;
+    }
+    (offset, location)
+}
+
+fn advance_source(source: &str, offset: usize, location: Location) -> (usize, Location, char) {
+    let character = source[offset..]
+        .chars()
+        .next()
+        .expect("offset is within source");
+    let next = offset + character.len_utf8();
+    let updated = if character == '\n' {
+        Location {
+            line: location.line + 1,
+            column: 1,
+        }
+    } else {
+        Location {
+            line: location.line,
+            column: location.column + 1,
+        }
+    };
+    (next, updated, character)
 }
 
 fn is_openqasm3_version(version: &str) -> bool {
