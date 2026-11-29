@@ -1,6 +1,7 @@
 //! Versioned JSON protocol shared by the CLI and editor integrations.
 
 use crate::engine::utils::to_dirac;
+use crate::import::openqasm::{MAX_OPENQASM_OPERATIONS, MAX_OPENQASM_TOKENS};
 use ndarray::ArrayD;
 use num_complex::Complex64;
 use serde::Serialize;
@@ -192,6 +193,8 @@ pub struct Capabilities {
     pub max_execution_qubits: usize,
     pub max_execution_work_units: usize,
     pub max_openqasm_input_bytes: usize,
+    pub max_openqasm_operations: usize,
+    pub max_openqasm_tokens: usize,
 }
 
 pub(crate) fn capabilities() -> Capabilities {
@@ -204,7 +207,7 @@ pub(crate) fn capabilities() -> Capabilities {
             "import-openqasm",
         ],
         output_formats: vec!["human", "json"],
-        openqasm_import: vec!["2.0"],
+        openqasm_import: vec!["2.0", "3.0"],
         openqasm_export: vec!["2.0", "3.0"],
         gates: vec![
             "i", "x", "y", "z", "h", "s", "t", "rx", "ry", "rz", "u", "u3", "cnot", "cz", "mcx",
@@ -215,6 +218,8 @@ pub(crate) fn capabilities() -> Capabilities {
         max_execution_qubits: MAX_EXECUTION_QUBITS,
         max_execution_work_units: MAX_EXECUTION_WORK_UNITS,
         max_openqasm_input_bytes: MAX_OPENQASM_INPUT_BYTES,
+        max_openqasm_operations: MAX_OPENQASM_OPERATIONS,
+        max_openqasm_tokens: MAX_OPENQASM_TOKENS,
     }
 }
 

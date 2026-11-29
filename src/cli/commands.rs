@@ -90,14 +90,14 @@ pub enum Commands {
         #[arg(long = "qasm-version", value_enum, default_value_t = OpenQasmVersion::V2)]
         qasm_version: OpenQasmVersion,
     },
-    /// Import and execute an OpenQASM 2.0 circuit
+    /// Import and execute an OpenQASM 2.0 or supported OpenQASM 3 circuit
     #[command(name = "import-openqasm")]
     ImportOpenqasm {
-        /// OpenQASM 2.0 source file
+        /// OpenQASM source file
         #[arg(short, long, value_name = "FILE")]
         file: Option<PathBuf>,
 
-        /// Read OpenQASM 2.0 source from standard input
+        /// Read OpenQASM source from standard input
         #[arg(long, conflicts_with = "file")]
         stdin: bool,
     },

@@ -36,6 +36,7 @@
 * [x] Selected Qiskit validation in CI
 * [x] MCX and MCZ export (up to two controls in OpenQASM 2.0)
 * [x] Basic OpenQASM 2.0 import
+* [x] Phased static OpenQASM 3 import with CLI auto-detection
 * [x] Parameterized Rx, Ry, Rz and U gates
 * [x] Dedicated parameterized-gate benchmark suite
 * [x] Reproducible experiment definitions and raw result records

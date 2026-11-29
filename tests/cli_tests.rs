@@ -109,7 +109,7 @@ fn import_openqasm_executes_imported_circuit() {
 #[test]
 fn import_openqasm_reports_source_errors() {
     let path = temporary_qasm_path("invalid");
-    fs::write(&path, "OPENQASM 3.0;\n").unwrap();
+    fs::write(&path, "OPENQASM 3.0;\nqubit q;\nreset q;\n").unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_eigenon"))
         .args(["import-openqasm", "--file"])
@@ -120,8 +120,7 @@ fn import_openqasm_reports_source_errors() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("OpenQASM 3 import is not supported yet at 1:10"));
-    assert!(stderr.contains("current importer supports only the OpenQASM 2.0 subset"));
+    assert!(stderr.contains("unsupported OpenQASM feature `reset` at 3:1"));
 }
 
 #[test]
@@ -137,8 +136,7 @@ fn import_openqasm_identifies_headerless_openqasm3() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("OpenQASM 3 import is not supported yet at 2:1"));
-    assert!(stderr.contains("current importer supports only the OpenQASM 2.0 subset"));
+    assert!(stderr.contains("unsupported OpenQASM feature `reset` at 6:1"));
 }
 
 #[test]
@@ -186,7 +184,10 @@ fn json_capabilities_describe_supported_integration_surface() {
             .unwrap()
             .contains(&Value::from("run"))
     );
-    assert_eq!(capabilities["openqasm_import"], serde_json::json!(["2.0"]));
+    assert_eq!(
+        capabilities["openqasm_import"],
+        serde_json::json!(["2.0", "3.0"])
+    );
     assert_eq!(
         capabilities["openqasm_export"],
         serde_json::json!(["2.0", "3.0"])
@@ -205,6 +206,8 @@ fn json_capabilities_describe_supported_integration_surface() {
         capabilities["max_openqasm_input_bytes"],
         MAX_OPENQASM_INPUT_BYTES
     );
+    assert_eq!(capabilities["max_openqasm_operations"], 1_000_000);
+    assert_eq!(capabilities["max_openqasm_tokens"], 1_000_000);
     assert!(
         capabilities["gates"]
             .as_array()
@@ -285,6 +288,48 @@ fn json_import_supports_file_input() {
 }
 
 #[test]
+fn import_openqasm_auto_detects_and_executes_openqasm3() {
+    let path = temporary_qasm_path("qasm3_bell");
+    fs::write(
+        &path,
+        "include \"stdgates.inc\";\n\
+         qubit[2] q;\n\
+         h q[0];\n\
+         cx q[0], q[1];\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_eigenon"))
+        .args(["import-openqasm", "--file"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&path);
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Imported OpenQASM 3.0:"));
+    assert!(stdout.contains("Qubits: 2, Classical bits: 0, Operations: 2"));
+    assert!(stdout.contains("|00>"));
+    assert!(stdout.contains("|11>"));
+}
+
+#[test]
+fn json_import_reports_detected_openqasm3_version() {
+    let source = "OPENQASM 3.1;\ninclude \"stdgates.inc\";\nqubit q;\nh q;\n";
+    let output = eigenon_with_stdin(
+        ["import-openqasm", "--stdin", "--format", "json"],
+        source.as_bytes(),
+    );
+
+    assert!(output.status.success());
+    let response = json_stdout(&output);
+    assert_eq!(response["result"]["openqasm_version"], "3.0");
+    assert_eq!(response["result"]["qubits"], 1);
+    assert_eq!(response["result"]["operation_count"], 1);
+}
+
+#[test]
 fn json_import_supports_stdin_without_leaking_text_output() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_eigenon"))
         .args(["import-openqasm", "--stdin", "--format", "json"])
@@ -317,7 +362,7 @@ fn json_import_supports_stdin_without_leaking_text_output() {
 #[test]
 fn json_source_diagnostics_have_stable_code_path_and_range() {
     let path = temporary_qasm_path("json_openqasm3");
-    fs::write(&path, "OPENQASM 3.0;\n").unwrap();
+    fs::write(&path, "OPENQASM 4.0;\n").unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_eigenon"))
         .args(["import-openqasm", "--file"])
@@ -436,6 +481,25 @@ fn json_import_rejects_a_circuit_above_the_qubit_limit_before_execution() {
     let response = json_stdout(&output);
     assert_eq!(response["diagnostics"][0]["code"], "qubit_limit_exceeded");
     assert_eq!(response["diagnostics"][0]["source"]["path"], "<stdin>");
+}
+
+#[test]
+fn json_openqasm3_import_rejects_qubit_limit_before_broadcast_expansion() {
+    let source = "include \"stdgates.inc\"; qubit[1000000] q; h q;";
+    let output = eigenon_with_stdin(
+        ["import-openqasm", "--stdin", "--format", "json"],
+        source.as_bytes(),
+    );
+
+    assert_eq!(output.status.code(), Some(5));
+    let response = json_stdout(&output);
+    assert_eq!(response["diagnostics"][0]["code"], "qubit_limit_exceeded");
+    assert!(
+        response["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("limit is 16")
+    );
 }
 
 #[test]

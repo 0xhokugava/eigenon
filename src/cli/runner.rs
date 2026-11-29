@@ -12,7 +12,9 @@ use crate::cli::protocol::{
 use crate::engine::utils::to_dirac;
 use crate::experiments;
 use crate::export::openqasm::{OpenQasmExportError, export_openqasm2, export_openqasm3};
-use crate::import::openqasm::{OpenQasmImportError, import_openqasm2};
+use crate::import::openqasm::{
+    OpenQasmImportError, OpenQasmResource, import_openqasm_for_execution,
+};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use std::ffi::{OsStr, OsString};
@@ -248,12 +250,21 @@ fn run_human<R: Read, W: Write, E: Write>(
         Commands::ImportOpenqasm { file, stdin } => {
             let loaded = read_openqasm(file.as_deref(), stdin, input);
             match loaded.and_then(|(source, source_path)| {
-                let circuit = import_openqasm2(&source)
-                    .map_err(|import_error| import_failure(import_error, &source_path))?;
+                let imported = import_openqasm_for_execution(
+                    &source,
+                    MAX_EXECUTION_QUBITS,
+                    MAX_EXECUTION_WORK_UNITS,
+                )
+                .map_err(|import_error| import_failure(import_error, &source_path))?;
+                let circuit = imported.circuit;
                 ensure_execution_size(circuit.n_qubits())?;
                 ensure_execution_budget(circuit.n_qubits(), circuit.operations().len())?;
                 let state = circuit.run();
-                let _ = writeln!(output, "Imported OpenQASM 2.0: {source_path}");
+                let _ = writeln!(
+                    output,
+                    "Imported OpenQASM {}: {source_path}",
+                    imported.dialect.as_str()
+                );
                 let _ = writeln!(
                     output,
                     "Qubits: {}, Classical bits: {}, Operations: {}",
@@ -366,8 +377,10 @@ fn import_result<R: Read>(
     input: &mut R,
 ) -> Result<ProtocolResult, CliFailure> {
     let (source, source_path) = read_openqasm(file.as_deref(), stdin, input)?;
-    let circuit = import_openqasm2(&source)
-        .map_err(|import_error| import_failure(import_error, &source_path))?;
+    let imported =
+        import_openqasm_for_execution(&source, MAX_EXECUTION_QUBITS, MAX_EXECUTION_WORK_UNITS)
+            .map_err(|import_error| import_failure(import_error, &source_path))?;
+    let circuit = imported.circuit;
     ensure_execution_size(circuit.n_qubits())
         .map_err(|failure| failure.with_source(path_source(&source_path)))?;
     ensure_execution_budget(circuit.n_qubits(), circuit.operations().len())
@@ -375,7 +388,7 @@ fn import_result<R: Read>(
     let state = circuit.run();
     Ok(ProtocolResult::ImportOpenqasm {
         source_path,
-        openqasm_version: "2.0",
+        openqasm_version: imported.dialect.as_str(),
         qubits: circuit.n_qubits(),
         classical_bits: circuit.n_classical_bits(),
         operation_count: circuit.operations().len(),
@@ -557,6 +570,21 @@ fn import_failure(error: OpenQasmImportError, path: &str) -> CliFailure {
             exit_code::VALIDATION,
             DiagnosticCode::MissingQuantumRegister,
             None,
+        ),
+        OpenQasmImportError::ResourceLimit {
+            resource,
+            line,
+            column,
+            ..
+        } => (
+            exit_code::VALIDATION,
+            match resource {
+                OpenQasmResource::Qubits => DiagnosticCode::QubitLimitExceeded,
+                OpenQasmResource::Tokens
+                | OpenQasmResource::Operations
+                | OpenQasmResource::ExecutionWork => DiagnosticCode::ExecutionBudgetExceeded,
+            },
+            Some((line, column)),
         ),
     };
 

@@ -20,7 +20,7 @@ Quantum state-vector simulator and circuit toolkit focused on matrix-free execut
 * Dense matrix baseline for correctness verification
 * Criterion benchmarks
 * Command-line interface for custom circuits, demos and verification
-* OpenQASM 2.0 import and OpenQASM 2.0/OpenQASM 3.0 export
+* OpenQASM 2.0 and phased OpenQASM 3 import, plus OpenQASM 2.0/3.0 export
 
 ## Contributing
 
@@ -371,11 +371,11 @@ written as `u3(theta, phi, lambda)` in OpenQASM 2.0 and
 
 ## OpenQASM import
 
-Import supported OpenQASM 2.0 source through the library API when the source is
-already available as a string:
+Import supported OpenQASM through the library API when the source is already
+available as a string. `import_openqasm` auto-detects OpenQASM 2.0 versus 3.x:
 
 ```rust
-use eigenon::import::openqasm::import_openqasm2;
+use eigenon::import::openqasm::{OpenQasmDialect, import_openqasm};
 
 let source = r#"OPENQASM 2.0;
 include "qelib1.inc";
@@ -384,15 +384,25 @@ h q[0];
 cx q[0], q[1];
 "#;
 
-let circuit = import_openqasm2(source).unwrap();
-assert_eq!(circuit.n_qubits(), 2);
+let imported = import_openqasm(source).unwrap();
+assert_eq!(imported.dialect, OpenQasmDialect::V2);
+assert_eq!(imported.circuit.n_qubits(), 2);
 ```
 
-The importer supports one quantum register, an optional classical register,
-indexed measurements, `id`, `x`, `y`, `z`, `h`, `s`, and `t`, plus `CX`, `cx`,
-`cz`, and `ccx`. Parameterized and custom gates,
-whole-register operations, control flow, reset, barriers, and multiple
-registers return explicit errors. OpenQASM 3 import is not currently supported.
+The OpenQASM 2.0 importer supports one quantum register, an optional classical
+register, indexed measurements, `id`, `x`, `y`, `z`, `h`, `s`, and `t`, plus
+`CX`, `cx`, `cz`, and `ccx`.
+
+The phased OpenQASM 3 importer accepts an optional `OPENQASM 3.x;` statement,
+`stdgates.inc`, scalar and register `qubit`/`bit` declarations, the same fixed
+gate set, register-wide gate broadcasting, and assignment measurements such as
+`c = measure q;`. Multiple registers are flattened in declaration order while
+index `0` stays the least-significant qubit. Parameterized gates, reset,
+barriers, runtime classical expressions, and control flow return explicit
+source-located unsupported-feature errors. Import accepts at most 1,000,000
+lexical tokens and expands at most 1,000,000 operations, including register
+broadcasting, to prevent compact input from creating an unbounded in-memory
+circuit.
 
 ## Machine-readable CLI
 
