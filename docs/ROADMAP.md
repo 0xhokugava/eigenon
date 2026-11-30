@@ -63,7 +63,7 @@
 * [ ] Braket or PennyLane adapter
 * [ ] circuit-gradient experiments
 * [x] memory benchmarks by qubit count
-* [ ] parallel matrix-free execution experiments
+* [x] parallel matrix-free execution experiments
 
 ## Current Development Order
 

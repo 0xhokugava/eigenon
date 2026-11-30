@@ -445,6 +445,12 @@ Compare skipped full-state scanning with direct k-qubit base iteration:
 cargo bench --bench gate_bench -- k_qubit_base_iteration
 ```
 
+Compare sequential and adaptive parallel gate application:
+
+```bash
+cargo bench --bench gate_bench -- parallel_gate_application
+```
+
 Generate measured and modeled memory-scaling data:
 
 ```bash
