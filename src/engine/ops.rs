@@ -1,6 +1,39 @@
 use crate::engine::constants::{gate_x, gate_z};
 use ndarray::{Array, Array2, ArrayD, Dimension, IntoDimension, IxDyn};
 use num_complex::Complex64;
+use rayon::prelude::*;
+
+const PARALLEL_MIN_AMPLITUDES: usize = 1 << 15;
+const PARALLEL_CHUNK_AMPLITUDES: usize = 1 << 12;
+
+fn parallel_chunk_len(independent_span: usize, state_len: usize) -> usize {
+    independent_span
+        .max(PARALLEL_CHUNK_AMPLITUDES)
+        .min(state_len)
+}
+
+fn should_parallel(state_len: usize, chunk_len: usize) -> bool {
+    state_len >= PARALLEL_MIN_AMPLITUDES
+        && state_len / chunk_len >= 2
+        && rayon::current_num_threads() > 1
+}
+
+fn apply_single_qubit_gate_to_slice(
+    state: &mut [Complex64],
+    gate: &Array2<Complex64>,
+    stride: usize,
+) {
+    let independent_span = stride * 2;
+    for block in state.chunks_exact_mut(independent_span) {
+        let (zeros, ones) = block.split_at_mut(stride);
+        for (a, b) in zeros.iter_mut().zip(ones.iter_mut()) {
+            let old_a = *a;
+            let old_b = *b;
+            *a = gate[[0, 0]] * old_a + gate[[0, 1]] * old_b;
+            *b = gate[[1, 0]] * old_a + gate[[1, 1]] * old_b;
+        }
+    }
+}
 
 /// Computes the universal Kronecker product (tensor product) of two arrays.
 /// Works for state vectors (1D), gates/matrices (2D), and higher-dimensional arrays.
@@ -52,9 +85,34 @@ where
 /// qubit 0 is the least significant bit. For example, in a 3-qubit system,
 /// applying X to qubit 0 maps |000> to |001> (index 1), while applying X
 /// to qubit 2 maps |000> to |100> (index 4).
+///
+/// Large contiguous statevectors are divided into aligned, independent
+/// chunks and updated in parallel. Smaller inputs use the same arithmetic on
+/// the calling thread to avoid parallel scheduling overhead.
 pub fn apply_gate_inplace(state: &mut ArrayD<Complex64>, gate: &Array2<Complex64>, target: usize) {
+    assert_eq!(state.ndim(), 1);
+    assert_eq!(gate.shape(), &[2, 2]);
+    assert!(!state.is_empty());
+    assert!(state.len().is_power_of_two());
+
+    let n_qubits = state.len().ilog2() as usize;
+    assert!(target < n_qubits, "Target qubit {target} is out of range");
+
     let stride = 1 << target;
     let size = state.len();
+    let independent_span = stride * 2;
+
+    if let Some(state) = state.as_slice_mut() {
+        let chunk_len = parallel_chunk_len(independent_span, size);
+        if should_parallel(size, chunk_len) {
+            state
+                .par_chunks_mut(chunk_len)
+                .for_each(|chunk| apply_single_qubit_gate_to_slice(chunk, gate, stride));
+        } else {
+            apply_single_qubit_gate_to_slice(state, gate, stride);
+        }
+        return;
+    }
 
     for i in (0..size).step_by(stride * 2) {
         for j in 0..stride {
@@ -116,6 +174,9 @@ pub fn apply_mcz_inplace(state: &mut ArrayD<Complex64>, controls: &[usize], targ
 ///
 /// Target order defines local gate-bit order: the first target is the most
 /// significant local bit, while global qubit indices remain little-endian.
+/// Large contiguous statevectors are split at a power-of-two boundary above
+/// the highest target bit, so every chunk owns complete amplitude blocks and
+/// can be processed without synchronization.
 ///
 /// # Panics
 ///
@@ -148,46 +209,132 @@ pub fn apply_k_qubit_gate_inplace(
         target_mask |= target_bit;
     }
 
-    let mut indices = vec![0usize; dim];
-    let mut block = vec![Complex64::new(0.0, 0.0); dim];
-    let mut result = vec![Complex64::new(0.0, 0.0); dim];
+    let independent_span = targets
+        .iter()
+        .copied()
+        .max()
+        .map_or(1, |target| 1usize << (target + 1));
 
+    if let Some(state) = state.as_slice_mut() {
+        let chunk_len = parallel_chunk_len(independent_span, size);
+        if should_parallel(size, chunk_len) {
+            state.par_chunks_mut(chunk_len).for_each_init(
+                || GateScratch::new(dim),
+                |scratch, chunk| {
+                    apply_k_qubit_gate_to_slice(chunk, gate, targets, target_mask, scratch);
+                },
+            );
+        } else {
+            let mut scratch = GateScratch::new(dim);
+            apply_k_qubit_gate_to_slice(state, gate, targets, target_mask, &mut scratch);
+        }
+        return;
+    }
+
+    apply_k_qubit_gate_to_array(state, gate, targets, target_mask, dim);
+}
+
+struct GateScratch {
+    indices: Vec<usize>,
+    block: Vec<Complex64>,
+    result: Vec<Complex64>,
+}
+
+impl GateScratch {
+    fn new(dim: usize) -> Self {
+        Self {
+            indices: vec![0usize; dim],
+            block: vec![Complex64::new(0.0, 0.0); dim],
+            result: vec![Complex64::new(0.0, 0.0); dim],
+        }
+    }
+}
+
+fn apply_k_qubit_gate_to_slice(
+    state: &mut [Complex64],
+    gate: &Array2<Complex64>,
+    targets: &[usize],
+    target_mask: usize,
+    scratch: &mut GateScratch,
+) {
+    let dim = scratch.indices.len();
+    let k = targets.len();
     let mut base = 0usize;
+
     loop {
         for j in 0..dim {
-            let mut idx = base;
-
-            for (bit_pos, &t) in targets.iter().enumerate() {
-                let local_bit = k - 1 - bit_pos;
-
-                if (j >> local_bit) & 1 == 1 {
-                    idx |= 1 << t;
+            let mut index = base;
+            for (bit_position, &target) in targets.iter().enumerate() {
+                if (j >> (k - 1 - bit_position)) & 1 == 1 {
+                    index |= 1usize << target;
                 }
             }
-
-            indices[j] = idx;
-            block[j] = state[idx];
+            scratch.indices[j] = index;
+            scratch.block[j] = state[index];
         }
 
-        for r in 0..dim {
-            let mut acc = Complex64::new(0.0, 0.0);
-
-            for c in 0..dim {
-                acc += gate[[r, c]] * block[c];
+        for row in 0..dim {
+            let mut accumulator = Complex64::new(0.0, 0.0);
+            for column in 0..dim {
+                accumulator += gate[[row, column]] * scratch.block[column];
             }
-
-            result[r] = acc;
+            scratch.result[row] = accumulator;
         }
 
         for j in 0..dim {
-            state[indices[j]] = result[j];
+            state[scratch.indices[j]] = scratch.result[j];
         }
 
         let Some(next) = (base | target_mask).checked_add(1) else {
             break;
         };
         base = next & !target_mask;
-        if base >= size {
+        if base >= state.len() {
+            break;
+        }
+    }
+}
+
+fn apply_k_qubit_gate_to_array(
+    state: &mut ArrayD<Complex64>,
+    gate: &Array2<Complex64>,
+    targets: &[usize],
+    target_mask: usize,
+    dim: usize,
+) {
+    let mut scratch = GateScratch::new(dim);
+    let k = targets.len();
+    let mut base = 0usize;
+
+    loop {
+        for j in 0..dim {
+            let mut index = base;
+            for (bit_position, &target) in targets.iter().enumerate() {
+                if (j >> (k - 1 - bit_position)) & 1 == 1 {
+                    index |= 1usize << target;
+                }
+            }
+            scratch.indices[j] = index;
+            scratch.block[j] = state[index];
+        }
+
+        for row in 0..dim {
+            let mut accumulator = Complex64::new(0.0, 0.0);
+            for column in 0..dim {
+                accumulator += gate[[row, column]] * scratch.block[column];
+            }
+            scratch.result[row] = accumulator;
+        }
+
+        for j in 0..dim {
+            state[scratch.indices[j]] = scratch.result[j];
+        }
+
+        let Some(next) = (base | target_mask).checked_add(1) else {
+            break;
+        };
+        base = next & !target_mask;
+        if base >= state.len() {
             break;
         }
     }
@@ -199,7 +346,9 @@ pub fn apply_k_qubit_gate_inplace(
 /// in which every qubit listed in `controls` is set to `1`.
 ///
 /// The implementation updates matching amplitude pairs directly and does not
-/// construct a full controlled-gate matrix.
+/// construct a full controlled-gate matrix. Contiguous statevectors are split
+/// above the highest involved qubit, which makes their chunks independent and
+/// safe to update in parallel without locks.
 pub fn apply_controlled_single_qubit_gate_inplace(
     state: &mut ArrayD<Complex64>,
     gate: &Array2<Complex64>,
@@ -229,6 +378,28 @@ pub fn apply_controlled_single_qubit_gate_inplace(
         control_mask |= control_bit;
     }
     let target_mask = 1usize << target;
+
+    let highest_involved = controls
+        .iter()
+        .copied()
+        .chain(std::iter::once(target))
+        .max()
+        .expect("target is always present");
+    let independent_span = 1usize << (highest_involved + 1);
+    let size = state.len();
+
+    if let Some(state) = state.as_slice_mut() {
+        let chunk_len = parallel_chunk_len(independent_span, size);
+        if should_parallel(size, chunk_len) {
+            state.par_chunks_mut(chunk_len).for_each(|chunk| {
+                apply_controlled_single_qubit_gate_to_slice(chunk, gate, control_mask, target_mask);
+            });
+        } else {
+            apply_controlled_single_qubit_gate_to_slice(state, gate, control_mask, target_mask);
+        }
+        return;
+    }
+
     for i0 in 0..state.len() {
         if i0 & target_mask != 0 {
             continue;
@@ -242,6 +413,25 @@ pub fn apply_controlled_single_qubit_gate_inplace(
         let a = state[i0];
         let b = state[i1];
 
+        state[i0] = gate[[0, 0]] * a + gate[[0, 1]] * b;
+        state[i1] = gate[[1, 0]] * a + gate[[1, 1]] * b;
+    }
+}
+
+fn apply_controlled_single_qubit_gate_to_slice(
+    state: &mut [Complex64],
+    gate: &Array2<Complex64>,
+    control_mask: usize,
+    target_mask: usize,
+) {
+    for i0 in 0..state.len() {
+        if i0 & target_mask != 0 || i0 & control_mask != control_mask {
+            continue;
+        }
+
+        let i1 = i0 | target_mask;
+        let a = state[i0];
+        let b = state[i1];
         state[i0] = gate[[0, 0]] * a + gate[[0, 1]] * b;
         state[i1] = gate[[1, 0]] * a + gate[[1, 1]] * b;
     }

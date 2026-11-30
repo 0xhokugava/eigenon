@@ -19,6 +19,12 @@ Run the generic k-qubit base-iteration comparison with:
 cargo bench --bench gate_bench -- k_qubit_base_iteration
 ```
 
+Compare sequential and adaptive parallel single-qubit updates with:
+
+```bash
+cargo bench --bench gate_bench -- parallel_gate_application
+```
+
 Run only the observable suite with:
 
 ```bash
@@ -47,6 +53,20 @@ perform the same gate arithmetic on cloned 16-qubit inputs; Criterion batching
 keeps state cloning outside the measured interval. Cases cover one, two, four,
 and six non-adjacent target qubits, and throughput is reported in independent
 amplitude blocks processed per second.
+
+## Parallel gate application
+
+`parallel_gate_application` compares the same pair-wise single-qubit gate
+arithmetic on cloned 20-qubit statevectors. `sequential` always runs on the
+calling thread, while `adaptive_parallel` uses Eigenon's production threshold
+and Rayon pool. Criterion batching excludes state cloning from the measured
+interval, and throughput is reported in amplitudes processed per second.
+
+Run the benchmark on an otherwise idle multicore machine. Record the CPU,
+toolchain, power mode, and `RAYON_NUM_THREADS` value with any published result.
+The adaptive implementation intentionally falls back to sequential execution
+when the pool has one worker, the statevector is small, or the highest involved
+qubit leaves fewer than two independent chunks.
 
 Memory use needs a different methodology from timed Criterion samples. See
 [`docs/MEMORY_SCALING.md`](../docs/MEMORY_SCALING.md) for deterministic buffer

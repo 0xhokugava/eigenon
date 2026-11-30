@@ -6,7 +6,9 @@ use crate::engine::constants::{
     gate_z, identity,
 };
 use crate::engine::measurement::measure_qubit_inplace;
-use crate::engine::ops::{apply_controlled_single_qubit_gate_inplace, apply_k_qubit_gate_inplace};
+use crate::engine::ops::{
+    apply_controlled_single_qubit_gate_inplace, apply_gate_inplace, apply_k_qubit_gate_inplace,
+};
 use crate::engine::utils::q0_n;
 use ndarray::{Array2, ArrayD};
 use num_complex::Complex64;
@@ -46,7 +48,7 @@ impl CircuitBackend for StateVectorBackend {
             match operation {
                 Operation::SingleQubit { gate, target } => {
                     let matrix = matrix_for_gate(*gate);
-                    apply_k_qubit_gate_inplace(&mut state, &matrix, &[*target]);
+                    apply_gate_inplace(&mut state, &matrix, *target);
                 }
                 Operation::Cnot { control, target } => {
                     apply_k_qubit_gate_inplace(&mut state, &gate_cnot(), &[*control, *target]);

@@ -9,6 +9,7 @@ use eigenon::engine::utils::{assert_states_close, build_full_operator, q0_n, to_
 use ndarray::linalg::Dot;
 use ndarray::{Array1, Array2, ArrayD};
 use num_complex::Complex64;
+use rayon::ThreadPoolBuilder;
 
 #[test]
 fn test_tensor_product() {
@@ -515,4 +516,162 @@ fn mcz_flips_phase_when_all_controls_are_one_and_target_is_one() {
     let mut state = basis_state(3, 7);
     apply_mcz_inplace(&mut state, &[0, 1], 2);
     assert_eq!(state[7], Complex64::new(-1.0, 0.0));
+}
+
+fn deterministic_state(n_qubits: usize) -> ArrayD<Complex64> {
+    let size = 1usize << n_qubits;
+    Array1::from_shape_fn(size, |index| {
+        Complex64::new(
+            (index + 1) as f64 / size as f64,
+            -((index * 17 % size) as f64) / size as f64,
+        )
+    })
+    .into_dyn()
+}
+
+fn apply_single_qubit_gate_reference(
+    state: &mut ArrayD<Complex64>,
+    gate: &Array2<Complex64>,
+    target: usize,
+) {
+    let stride = 1usize << target;
+    for block_start in (0..state.len()).step_by(stride * 2) {
+        for offset in 0..stride {
+            let zero = block_start + offset;
+            let one = zero + stride;
+            let a = state[zero];
+            let b = state[one];
+            state[zero] = gate[[0, 0]] * a + gate[[0, 1]] * b;
+            state[one] = gate[[1, 0]] * a + gate[[1, 1]] * b;
+        }
+    }
+}
+
+fn apply_controlled_gate_reference(
+    state: &mut ArrayD<Complex64>,
+    gate: &Array2<Complex64>,
+    controls: &[usize],
+    target: usize,
+) {
+    let control_mask = controls
+        .iter()
+        .fold(0usize, |mask, control| mask | (1usize << control));
+    let target_mask = 1usize << target;
+
+    for zero in 0..state.len() {
+        if zero & target_mask != 0 || zero & control_mask != control_mask {
+            continue;
+        }
+        let one = zero | target_mask;
+        let a = state[zero];
+        let b = state[one];
+        state[zero] = gate[[0, 0]] * a + gate[[0, 1]] * b;
+        state[one] = gate[[1, 0]] * a + gate[[1, 1]] * b;
+    }
+}
+
+fn four_worker_pool() -> rayon::ThreadPool {
+    ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .expect("four-worker Rayon pool should be available")
+}
+
+fn run_gate_sequence_with_workers(worker_count: usize) -> ArrayD<Complex64> {
+    let mut state = deterministic_state(16);
+    let pool = ThreadPoolBuilder::new()
+        .num_threads(worker_count)
+        .build()
+        .expect("requested Rayon pool should be available");
+
+    pool.install(|| {
+        apply_gate_inplace(&mut state, &gate_h(), 0);
+        apply_k_qubit_gate_inplace(&mut state, &gate_cnot(), &[1, 5]);
+        apply_controlled_single_qubit_gate_inplace(&mut state, &gate_z(), &[0, 3], 7);
+    });
+
+    state
+}
+
+#[test]
+fn parallel_single_qubit_updates_match_sequential_reference() {
+    let state = deterministic_state(16);
+    let gate = Array2::from_shape_vec(
+        (2, 2),
+        vec![
+            Complex64::new(0.5, 0.25),
+            Complex64::new(-0.75, 0.5),
+            Complex64::new(0.125, -0.25),
+            Complex64::new(0.625, 0.75),
+        ],
+    )
+    .unwrap();
+    let pool = four_worker_pool();
+
+    for target in [0usize, 7, 15] {
+        let mut expected = state.clone();
+        apply_single_qubit_gate_reference(&mut expected, &gate, target);
+
+        let mut actual = state.clone();
+        pool.install(|| apply_gate_inplace(&mut actual, &gate, target));
+
+        assert_states_close(&actual, &expected);
+    }
+}
+
+#[test]
+fn parallel_k_qubit_updates_match_independent_reference() {
+    let state = deterministic_state(16);
+    let targets = [1usize, 5];
+    let gate = Array2::from_shape_fn((4, 4), |(row, column)| {
+        let value = row * 4 + column + 1;
+        Complex64::new(value as f64 / 16.0, -(value as f64) / 32.0)
+    });
+
+    let mut expected = state.clone();
+    apply_k_qubit_gate_skipping_reference(&mut expected, &gate, &targets);
+
+    let mut actual = state;
+    four_worker_pool().install(|| {
+        apply_k_qubit_gate_inplace(&mut actual, &gate, &targets);
+    });
+
+    assert_states_close(&actual, &expected);
+}
+
+#[test]
+fn parallel_controlled_updates_match_sequential_reference() {
+    let state = deterministic_state(16);
+    let controls = [0usize, 3, 7];
+    let target = 5;
+    let gate = Array2::from_shape_vec(
+        (2, 2),
+        vec![
+            Complex64::new(0.75, 0.0),
+            Complex64::new(0.0, -0.5),
+            Complex64::new(0.0, 0.5),
+            Complex64::new(0.75, 0.0),
+        ],
+    )
+    .unwrap();
+
+    let mut expected = state.clone();
+    apply_controlled_gate_reference(&mut expected, &gate, &controls, target);
+
+    let mut actual = state;
+    four_worker_pool().install(|| {
+        apply_controlled_single_qubit_gate_inplace(&mut actual, &gate, &controls, target);
+    });
+
+    assert_states_close(&actual, &expected);
+}
+
+#[test]
+fn gate_results_are_bitwise_stable_across_worker_counts() {
+    let sequential = run_gate_sequence_with_workers(1);
+
+    for worker_count in [2usize, 4] {
+        let parallel = run_gate_sequence_with_workers(worker_count);
+        assert_eq!(parallel, sequential, "worker count: {worker_count}");
+    }
 }

@@ -115,11 +115,23 @@ Generic `k`-qubit gates operate on local blocks of `2^k` amplitudes without cons
 O(2^n)
 ```
 
-Temporary local storage depends on the gate width:
+Sequential temporary storage depends on the gate width:
 
 ```text
 O(2^k)
 ```
+
+Parallel generic-gate execution keeps one reusable scratch block per active
+worker, for `O(p * 2^k)` temporary storage with `p` Rayon workers. The
+single-qubit and controlled single-qubit paths update disjoint slices directly
+and do not allocate per-worker amplitude buffers.
+
+For sufficiently large contiguous statevectors, the engine partitions work
+into aligned power-of-two chunks above the highest qubit touched by an
+operation. Each amplitude pair or local gate block belongs to exactly one
+chunk, so Rayon workers mutate disjoint memory without locks or unsafe code.
+Small inputs, single-worker pools, and operations that span the entire
+statevector use the sequential path to avoid scheduling overhead.
 
 ## Dense Baseline
 

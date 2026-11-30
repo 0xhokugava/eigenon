@@ -302,6 +302,7 @@ dependencies = [
  "ndarray",
  "num-complex",
  "rand",
+ "rayon",
  "serde",
  "serde_json",
 ]

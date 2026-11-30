@@ -5,6 +5,7 @@ use eigenon::engine::utils::q0_n;
 use ndarray::{Array1, Array2, ArrayD};
 use num_complex::Complex64;
 use std::hint::black_box;
+use std::time::Duration;
 
 fn bench_single_gate(c: &mut Criterion) {
     let mut group = c.benchmark_group("quantum_gate_application");
@@ -134,5 +135,82 @@ fn bench_k_qubit_base_iteration(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_single_gate, bench_k_qubit_base_iteration);
+fn apply_gate_sequential_baseline(
+    state: &mut ArrayD<Complex64>,
+    gate: &Array2<Complex64>,
+    target: usize,
+) {
+    let stride = 1usize << target;
+    let slice = state
+        .as_slice_mut()
+        .expect("benchmark state should be contiguous");
+    for block in slice.chunks_exact_mut(stride * 2) {
+        let (zeros, ones) = block.split_at_mut(stride);
+        for (a, b) in zeros.iter_mut().zip(ones.iter_mut()) {
+            let old_a = *a;
+            let old_b = *b;
+            *a = gate[[0, 0]] * old_a + gate[[0, 1]] * old_b;
+            *b = gate[[1, 0]] * old_a + gate[[1, 1]] * old_b;
+        }
+    }
+}
+
+fn bench_parallel_gate_application(c: &mut Criterion) {
+    const N_QUBITS: usize = 20;
+
+    let state = Array1::from_shape_fn(1usize << N_QUBITS, |index| {
+        Complex64::new(
+            index as f64 / (1usize << N_QUBITS) as f64,
+            -((index * 17 % (1usize << N_QUBITS)) as f64) / (1usize << N_QUBITS) as f64,
+        )
+    })
+    .into_dyn();
+    let gate = gate_h();
+    let mut group = c.benchmark_group("parallel_gate_application");
+    group.sampling_mode(criterion::SamplingMode::Flat);
+    group.sample_size(10);
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(3));
+    group.throughput(Throughput::Elements(state.len() as u64));
+
+    for target in [0usize, N_QUBITS / 2] {
+        group.bench_with_input(
+            BenchmarkId::new("sequential", target),
+            &target,
+            |bencher, &target| {
+                bencher.iter_batched(
+                    || state.clone(),
+                    |mut working| {
+                        apply_gate_sequential_baseline(&mut working, &gate, target);
+                        black_box(working)
+                    },
+                    BatchSize::LargeInput,
+                )
+            },
+        );
+        group.bench_with_input(
+            BenchmarkId::new("adaptive_parallel", target),
+            &target,
+            |bencher, &target| {
+                bencher.iter_batched(
+                    || state.clone(),
+                    |mut working| {
+                        apply_gate_inplace(&mut working, &gate, target);
+                        black_box(working)
+                    },
+                    BatchSize::LargeInput,
+                )
+            },
+        );
+    }
+
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_single_gate,
+    bench_k_qubit_base_iteration,
+    bench_parallel_gate_application
+);
 criterion_main!(benches);
