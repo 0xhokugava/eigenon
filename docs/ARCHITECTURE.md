@@ -264,6 +264,32 @@ therefore never routed through the OpenQASM 2 grammar. Parameterized gate
 import, runtime classical values, reset, control flow, and additional framework
 adapters remain future work.
 
+## Financial research contracts
+
+The optional `finance` domain layer sits above the circuit, execution, and
+generic experiment modules. It does not add a financial solver or a second
+execution path:
+
+```text
+local frozen data + provenance
+    -> units, timeline and leakage validation
+    -> domain adapter and candidate encoding
+    -> existing CircuitIr / backend / variational layers
+    -> decoded candidate
+    -> feasibility and accounting recomputation
+    -> controlled + unrestricted baseline evidence
+```
+
+Currency, magnitude, return/rate conventions, horizons, temporal splits,
+matrix/distribution tolerances, repairs, and comparison budgets remain explicit
+in serializable records. Financial objectives and constraint residuals are
+recomputed after decoding; encoded Hamiltonian energy is not treated as a
+domain objective. Validated deserialization routes invariant-bearing values
+through checked constructors; the public finance JSON trust boundary also caps
+total input bytes before decoding. See
+[`FINANCIAL_INVARIANTS.md`](FINANCIAL_INVARIANTS.md) for the public contract and
+safety boundary.
+
 ## CLI Gate Representation
 
 CLI gate strings are parsed into typed `GateSpec` values:
@@ -299,6 +325,8 @@ apply       → add the operation to Circuit
     - `harness`: Versioned definitions, seeded trials and raw experiment records.
 - `experiments/fixtures/`: Saved deterministic and stochastic experiment definitions.
 - `src/export/`: OpenQASM 2.0 and OpenQASM 3.0 exporters.
+- `src/finance/`: Financial units, temporal provenance, numerical validation,
+  accounting reconciliation and comparison evidence contracts.
 - `src/import/`: OpenQASM 2.0 parsing, validation and circuit lowering.
 - `src/lib.rs`: Quantum simulator library.
 - `src/main.rs`: CLI entry point for circuits, demos, verification and export.

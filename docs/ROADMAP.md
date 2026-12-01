@@ -44,6 +44,7 @@
 * [x] Matrix-free Pauli observables and Hamiltonian expectation values
 * [x] Parameter-shift gradients for symbolic Rx, Ry and Rz gates
 * [x] Deterministic variational runner and minimal VQE example
+* [x] Reusable financial units, leakage, accounting, and evidence invariants
 
 ## Current Focus
 

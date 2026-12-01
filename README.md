@@ -478,6 +478,12 @@ cargo run --example reproducible_experiment -- \
 See [`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md) for seeded stochastic
 experiments, JSON records, explicit tolerances and raw-data analysis.
 
+Financial research adapters can build on explicit units, temporal leakage
+checks, matrix and distribution validation, accounting reconciliation, and fair
+baseline evidence contracts. See
+[`docs/FINANCIAL_INVARIANTS.md`](docs/FINANCIAL_INVARIANTS.md). The module does
+not provide live data access or production financial decisions.
+
 Check formatting without changing files:
 
 ```bash
@@ -493,6 +499,7 @@ required CI checks and the full pull request checklist.
 * [Machine-readable CLI protocol](docs/CLI_PROTOCOL.md)
 * [Development roadmap](docs/ROADMAP.md)
 * [Reproducible experiments](docs/EXPERIMENTS.md)
+* [Financial experiment invariants](docs/FINANCIAL_INVARIANTS.md)
 * [Issue triage and label policy](docs/TRIAGE.md)
 * [External validation](validation)
 * [Contribution guide](CONTRIBUTING.md)
